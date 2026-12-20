@@ -17,3 +17,5 @@ Size, screen edge, distance, auto-hide, names, magnifying and the see-through pl
 ## Why install it
 
 It has no numbers, outlines or extra widgets, only your apps. The click that minimizes and restores saves a trip to the window buttons.
+
+F40 photo in the pictures: Guille Sánchez, Unsplash.
