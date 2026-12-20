@@ -10,7 +10,8 @@ import stage
 
 // A floating pill of app icons: a quiet dot for running apps, a larger icon and
 // the name on hover. Clicking the focused app minimizes it, clicking again brings
-// it back. Pins, size, edge and auto-hide are Ryoku's own dock settings.
+// it back. Hold an icon and drag it to reorder the pins. Pins, size, edge and
+// auto-hide are Ryoku's own dock settings.
 Item {
     id: root
 
@@ -32,11 +33,6 @@ Item {
 
     readonly property string screenName: root.screen ? root.screen.name : ""
     readonly property real pad: 8
-    // how far a zoomed icon reaches past its slot on one side; the first and
-    // last app get that much extra room so the pill edge stays even
-    function overhang(id) { return Math.max(0, ((root.iconSize - 6) * root.zoomFor(id) - root.iconSize) / 2); }
-    readonly property real startExtra: root.apps.length ? root.overhang(root.apps[0]) : 0
-    readonly property real endExtra: root.apps.length ? root.overhang(root.apps[root.apps.length - 1]) : 0
     readonly property real spacing: 8
     readonly property real depth: root.iconSize + root.pad * 2
     readonly property bool fullscreenHere: Wm.outputHasFullscreen(root.screenName)
@@ -44,16 +40,105 @@ Item {
     readonly property bool revealed: root.stageEditing
         || ((!root.autohide || !Dock.anyFocused) && !root.fullscreenHere)
         || root.hovering
+        || root.dragging
         || (Dock.menuOpen && Dock.menuScreen === root.screenName)
 
-    // icons with wide transparent margins get a little extra size
-    readonly property var zoom: ({ "claude": 1.25, "kitty": 1.1, "tunes": 1.06, "modrinth": 1.05 })
-    function zoomFor(id) {
-        const k = String(id || "").toLowerCase();
-        for (const key in root.zoom)
-            if (k.indexOf(key) !== -1)
-                return root.zoom[key];
-        return 1.0;
+    // What the dock draws. Only a real change replaces it, and never during a drag,
+    // so the icons keep their state while windows come and go.
+    property var shown: []
+    function syncShown() {
+        if (!root.dragging && root.shown.join("\n") !== root.apps.join("\n"))
+            root.shown = root.apps.slice();
+    }
+    onAppsChanged: root.syncShown()
+
+    // Hold and drag. Pinned apps swap places; a running app that is not pinned
+    // gets pinned where it is dropped among the pins.
+    readonly property real step: root.iconSize + root.spacing
+    property int dragFrom: -1
+    property int dragTo: -1
+    property real dragOffset: 0
+    readonly property bool dragging: root.dragFrom >= 0
+
+    function startDrag(index) {
+        if (root.dragging)
+            return;
+        root.dragTo = index;
+        root.dragOffset = 0;
+        root.dragFrom = index;
+    }
+    function moveDrag(delta) {
+        const from = root.dragFrom;
+        const last = from < root.pins.length ? root.pins.length - 1 : from;
+        root.dragOffset = Math.max(-from * root.step, Math.min((last - from) * root.step, delta));
+        const slot = from + Math.round(root.dragOffset / root.step);
+        root.dragTo = slot <= root.pins.length ? slot : from;
+    }
+    function endDrag(keep) {
+        if (!root.dragging || settle.running)
+            return;
+        if (!keep)
+            root.dragTo = root.dragFrom;
+        settle.restart();
+    }
+    function commitDrag() {
+        const from = root.dragFrom, to = root.dragTo;
+        const id = root.shown[from];
+        if (id !== undefined && to !== from) {
+            const next = root.pins.filter(pin => pin !== id);
+            next.splice(to, 0, id);
+            Dock.setPinned(next);
+        }
+        root.dragFrom = -1;
+        root.dragTo = -1;
+        root.dragOffset = 0;
+        root.syncShown();
+    }
+    NumberAnimation {
+        id: settle
+        target: root
+        property: "dragOffset"
+        to: (root.dragTo - root.dragFrom) * root.step
+        duration: Tokens.snap
+        easing.type: Tokens.ease
+        onFinished: root.commitDrag()
+    }
+
+    // The visible part of each icon, by source: icon files come with very different
+    // margins, so every icon is sized by what it shows instead of by its file.
+    readonly property var wholeIcon: ({ x: 0, y: 0, width: 1, height: 1, square: false })
+    property var shapes: ({})
+    // written together after painting: callLater keeps only the last of equal calls
+    readonly property var measured: ({})
+    function keepShapes() {
+        root.shapes = Object.assign({}, root.shapes, root.measured);
+        for (const source in root.measured)
+            delete root.measured[source];
+    }
+    Connections {
+        target: Icons
+        function onRevChanged() { root.shapes = {}; }
+    }
+    // data: RGBA pixels of an n x n drawing of the icon; null when it is empty
+    function measure(data, n) {
+        const solid = (x, y) => data[(y * n + x) * 4 + 3] > 127;
+        let left = n, top = n, right = -1, bottom = -1, filled = 0;
+        for (let y = 0; y < n; ++y)
+            for (let x = 0; x < n; ++x)
+                if (solid(x, y)) {
+                    left = Math.min(left, x);
+                    right = Math.max(right, x);
+                    top = Math.min(top, y);
+                    bottom = Math.max(bottom, y);
+                    ++filled;
+                }
+        if (right < 0)
+            return null;
+        const w = right - left + 1, h = bottom - top + 1;
+        // a full tile covers its box; a disc covers 79 % and a tile rounded as
+        // far as ours about 96 %
+        const square = Math.min(w, h) / Math.max(w, h) > 0.92 && filled / (w * h) > 0.93;
+        return { x: left / n, y: top / n, width: w / n, height: h / n, square: square };
     }
 
     // click: focused single window -> minimize; minimized -> restore; else the
@@ -89,7 +174,10 @@ Item {
     onStageEditingChanged: root.publishInset()
     onEdgeChanged: root.publishInset()
     onDepthChanged: root.publishInset()
-    Component.onCompleted: root.publishInset()
+    Component.onCompleted: {
+        root.syncShown();
+        root.publishInset();
+    }
     Component.onDestruction: GlobalStates.setDockInset(root.screenName, "", 0)
 
     PanelWindow {
@@ -144,7 +232,7 @@ Item {
                 id: plate
 
                 readonly property real away: root.revealed ? 0 : root.depth + root.edgeGap
-                width: root.horizontal ? row.implicitWidth + root.pad * 2 + root.startExtra + root.endExtra : root.depth
+                width: root.horizontal ? row.implicitWidth + root.pad * 2 : root.depth
                 height: root.horizontal ? root.depth : row.implicitHeight + root.pad * 2
                 x: root.horizontal ? Math.round((parent.width - width) / 2)
                     : root.edge === "left" ? root.edgeGap - away : parent.width - width - root.edgeGap + away
@@ -164,23 +252,39 @@ Item {
                 Grid {
                     id: row
                     anchors.centerIn: parent
-                    anchors.horizontalCenterOffset: root.horizontal ? (root.startExtra - root.endExtra) / 2 : 0
-                    columns: root.horizontal ? Math.max(1, root.apps.length) : 1
+                    columns: root.horizontal ? Math.max(1, root.shown.length) : 1
                     spacing: root.spacing
 
                     Repeater {
-                        model: root.apps
+                        model: root.shown
 
                         delegate: Item {
                             id: app
                             required property string modelData
+                            required property int index
                             readonly property int count: Dock.countFor(app.modelData)
                             readonly property bool pinned: root.pins.includes(app.modelData)
                             readonly property bool focusedApp: Dock.activeClass === app.modelData
 
+                            readonly property bool lifted: root.dragFrom === app.index
+                            readonly property bool pointed: tapHover.hovered && !root.dragging
+                            // the others make room for the one being dragged
+                            property real shift: !root.dragging || app.lifted ? 0
+                                : app.index > root.dragFrom && app.index <= root.dragTo ? -root.step
+                                : app.index < root.dragFrom && app.index >= root.dragTo ? root.step : 0
+                            Behavior on shift {
+                                enabled: root.dragging
+                                NumberAnimation { duration: Tokens.snap; easing.type: Tokens.ease }
+                            }
+                            readonly property real travel: app.lifted ? root.dragOffset : app.shift
+
                             width: root.iconSize
                             height: root.iconSize
-                            z: tapHover.hovered ? 2 : 1
+                            z: app.lifted ? 3 : app.pointed ? 2 : 1
+                            transform: Translate {
+                                x: root.horizontal ? app.travel : 0
+                                y: root.horizontal ? 0 : app.travel
+                            }
 
                             Item {
                                 id: iconBox
@@ -188,15 +292,71 @@ Item {
                                 transformOrigin: root.edge === "top" ? Item.Top
                                     : root.edge === "left" ? Item.Left
                                     : root.edge === "right" ? Item.Right : Item.Bottom
-                                scale: root.magnify && tapHover.hovered ? 1.18 : 1.0
+                                scale: app.lifted || (root.magnify && app.pointed) ? 1.18 : 1.0
                                 Behavior on scale { NumberAnimation { duration: Tokens.snap; easing.type: Tokens.ease } }
 
-                                IconImage {
+                                readonly property string source: Dock.iconFor(app.modelData) || Icons.path("application-x-executable")
+                                readonly property var shape: root.shapes[iconBox.source] ?? root.wholeIcon
+                                // a full tile looks bigger than a round or open shape
+                                readonly property real face: (root.iconSize - 6) * (iconBox.shape.square ? 0.96 : 1)
+                                readonly property real side: iconBox.face
+                                    / Math.max(0.4, iconBox.shape.width, iconBox.shape.height)
+
+                                ClippingRectangle {
                                     anchors.centerIn: parent
-                                    readonly property real z0: root.zoomFor(app.modelData)
-                                    width: (root.iconSize - 6) * z0
-                                    height: width
-                                    source: Dock.iconFor(app.modelData) || Icons.path("application-x-executable")
+                                    width: iconBox.side * iconBox.shape.width
+                                    height: iconBox.side * iconBox.shape.height
+                                    radius: iconBox.shape.square ? width * 0.225 : 0
+                                    color: "transparent"
+
+                                    IconImage {
+                                        x: -iconBox.side * iconBox.shape.x
+                                        y: -iconBox.side * iconBox.shape.y
+                                        width: iconBox.side
+                                        height: width
+                                        source: iconBox.source
+                                    }
+                                }
+
+                                // draws the icon once, unseen, to measure it
+                                Loader {
+                                    active: root.shapes[iconBox.source] === undefined
+                                    sourceComponent: Canvas {
+                                        id: probe
+                                        readonly property int n: 64
+                                        width: probe.n
+                                        height: probe.n
+                                        opacity: 0
+                                        property int tries: 0
+                                        onPaint: {
+                                            if (picture.status !== Image.Ready)
+                                                return;
+                                            const ctx = probe.getContext("2d");
+                                            ctx.clearRect(0, 0, probe.n, probe.n);
+                                            ctx.drawImage(picture, 0, 0, probe.n, probe.n);
+                                            const shape = root.measure(ctx.getImageData(0, 0, probe.n, probe.n).data, probe.n);
+                                            // the canvas fetches its own copy of the picture, so the
+                                            // first drawings can come out empty
+                                            if (shape === null && ++probe.tries < 20) {
+                                                again.restart();
+                                                return;
+                                            }
+                                            root.measured[iconBox.source] = shape ?? root.wholeIcon;
+                                            Qt.callLater(root.keepShapes);
+                                        }
+                                        Timer {
+                                            id: again
+                                            interval: 60
+                                            onTriggered: probe.requestPaint()
+                                        }
+                                        Image {
+                                            id: picture
+                                            visible: false
+                                            source: iconBox.source
+                                            sourceSize: Qt.size(probe.n, probe.n)
+                                            onStatusChanged: if (picture.status === Image.Ready) probe.requestPaint()
+                                        }
+                                    }
                                 }
                             }
 
@@ -214,7 +374,7 @@ Item {
 
                             // name tag on hover
                             Style.StyleRect {
-                                visible: root.labels && tapHover.hovered && root.horizontal
+                                visible: root.labels && app.pointed && root.horizontal
                                 readonly property string label: Dock.entryFor(app.modelData)?.name || app.modelData
                                 width: tag.implicitWidth + 16
                                 height: tag.implicitHeight + 8
@@ -234,16 +394,42 @@ Item {
                                 }
                             }
 
-                            HoverHandler { id: tapHover; cursorShape: Qt.PointingHandCursor }
+                            HoverHandler { id: tapHover }
 
-                            TapHandler {
+                            MouseArea {
+                                id: press
+                                // stays in place while the icon travels
+                                x: root.horizontal ? -app.travel : 0
+                                y: root.horizontal ? 0 : -app.travel
+                                width: parent.width
+                                height: parent.height
                                 acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-                                onSingleTapped: (point, button) => {
-                                    if (button === Qt.RightButton) {
+                                cursorShape: app.lifted ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                                pressAndHoldInterval: 300
+                                preventStealing: true
+                                property real grabbed: 0
+                                function along(mouse) {
+                                    const at = press.mapToItem(row, mouse.x, mouse.y);
+                                    return root.horizontal ? at.x : at.y;
+                                }
+                                onPressAndHold: mouse => {
+                                    if (mouse.button !== Qt.LeftButton)
+                                        return;
+                                    press.grabbed = press.along(mouse);
+                                    root.startDrag(app.index);
+                                }
+                                onPositionChanged: mouse => {
+                                    if (app.lifted && !settle.running)
+                                        root.moveDrag(press.along(mouse) - press.grabbed);
+                                }
+                                onReleased: if (app.lifted) root.endDrag(true)
+                                onCanceled: if (app.lifted) root.endDrag(false)
+                                onClicked: mouse => {
+                                    if (mouse.button === Qt.RightButton) {
                                         const at = app.mapToGlobal(app.width / 2, app.height / 2);
                                         Dock.openMenu(app.modelData, app.pinned, app.count, at.x, at.y,
                                             root.screenName, root.edge, root.depth + root.edgeGap);
-                                    } else if (button === Qt.MiddleButton) {
+                                    } else if (mouse.button === Qt.MiddleButton) {
                                         const entry = DesktopEntries.heuristicLookup(app.modelData);
                                         if (entry)
                                             AppLaunch.run(entry, null);
