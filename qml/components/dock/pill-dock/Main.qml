@@ -259,10 +259,12 @@ Item {
 
             Item {
                 id: peek
-                x: root.horizontal ? plate.x : root.edge === "left" ? 0 : parent.width - root.edgeGap
-                y: !root.horizontal ? plate.y : root.edge === "top" ? 0 : parent.height - root.edgeGap
-                width: root.horizontal ? plate.width : root.edgeGap
-                height: root.horizontal ? root.edgeGap : plate.height
+                // the gap can be zero or negative; keep a strip the pointer can reach
+                readonly property real thickness: Math.max(4, root.edgeGap)
+                x: root.horizontal ? plate.x : root.edge === "left" ? 0 : parent.width - thickness
+                y: !root.horizontal ? plate.y : root.edge === "top" ? 0 : parent.height - thickness
+                width: root.horizontal ? plate.width : thickness
+                height: root.horizontal ? thickness : plate.height
                 HoverHandler { id: peekHover }
             }
         }
