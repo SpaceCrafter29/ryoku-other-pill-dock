@@ -8,7 +8,7 @@ Puts your pinned and running apps in one floating pill. The icons sit at equal d
 
 Pick it in Ryoku Settings, under Appearance, then Dock. Click an app to start it or switch to it. Click the app you are in to minimize it, and click again to bring it back. A middle click opens another window, a right click opens Ryoku's app menu, where you pin and unpin.
 
-Hold an icon for a moment and drag it to change the order. Drop a running app among the pinned ones to pin it there.
+Drag an icon to change the order, with or without holding it first. Drop a running app among the pinned ones to pin it there.
 
 Size, screen edge, distance, auto-hide, names, magnifying and the see-through plate are Ryoku's own dock settings, so they stay as you set them. Names appear when the dock is at the top or bottom.
 

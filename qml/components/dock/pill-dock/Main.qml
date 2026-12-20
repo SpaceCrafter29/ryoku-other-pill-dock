@@ -10,7 +10,7 @@ import stage
 
 // A floating pill of app icons: a quiet dot for running apps, a larger icon and
 // the name on hover. Clicking the focused app minimizes it, clicking again brings
-// it back. Hold an icon and drag it to reorder the pins. Pins, size, edge and
+// it back. Dragging an icon reorders the pins. Pins, size, edge and
 // auto-hide are Ryoku's own dock settings.
 Item {
     id: root
@@ -412,19 +412,34 @@ Item {
                                     const at = press.mapToItem(row, mouse.x, mouse.y);
                                     return root.horizontal ? at.x : at.y;
                                 }
-                                onPressAndHold: mouse => {
-                                    if (mouse.button !== Qt.LeftButton)
+                                property bool dragged: false
+                                function lift() {
+                                    if (root.dragging)
                                         return;
-                                    press.grabbed = press.along(mouse);
+                                    press.dragged = true;
                                     root.startDrag(app.index);
                                 }
+                                onPressed: mouse => {
+                                    press.dragged = false;
+                                    press.grabbed = press.along(mouse);
+                                }
+                                onPressAndHold: mouse => {
+                                    if (mouse.button === Qt.LeftButton)
+                                        press.lift();
+                                }
+                                // a hand rarely holds still, so pulling lifts the icon too
                                 onPositionChanged: mouse => {
+                                    const pulled = press.along(mouse) - press.grabbed;
+                                    if (!press.dragged && (press.pressedButtons & Qt.LeftButton) && Math.abs(pulled) > 8)
+                                        press.lift();
                                     if (app.lifted && !settle.running)
-                                        root.moveDrag(press.along(mouse) - press.grabbed);
+                                        root.moveDrag(pulled);
                                 }
                                 onReleased: if (app.lifted) root.endDrag(true)
                                 onCanceled: if (app.lifted) root.endDrag(false)
                                 onClicked: mouse => {
+                                    if (press.dragged)
+                                        return;
                                     if (mouse.button === Qt.RightButton) {
                                         const at = app.mapToGlobal(app.width / 2, app.height / 2);
                                         Dock.openMenu(app.modelData, app.pinned, app.count, at.x, at.y,
