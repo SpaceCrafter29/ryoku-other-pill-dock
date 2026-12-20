@@ -41,7 +41,105 @@ Item {
         || ((!root.autohide || !Dock.anyFocused) && !root.fullscreenHere)
         || root.hovering
         || root.dragging
-        || (Dock.menuOpen && Dock.menuScreen === root.screenName)
+        || root.menuOpen
+        || root.listOpen
+
+    // The right-click menu of one app. The id stays while the menu fades out.
+    property string menuId: ""
+    property bool menuOpen: false
+    property point menuAt: Qt.point(0, 0)
+    readonly property var menuRows: {
+        const running = Dock.countFor(root.menuId) > 0;
+        const rows = [
+            { key: "open", label: running ? I18n.tr("New window") : I18n.tr("Open") },
+            { key: "pin", label: root.pins.includes(root.menuId) ? I18n.tr("Unpin from dock") : I18n.tr("Pin to dock") }
+        ];
+        if (running)
+            rows.push({ key: "close", label: I18n.tr("Close") });
+        return rows;
+    }
+    function openMenu(id, at) {
+        linger.stop();
+        root.listOpen = false;
+        root.menuId = id;
+        root.menuAt = at;
+        root.menuOpen = true;
+    }
+    function menuAct(key) {
+        const id = root.menuId;
+        root.menuOpen = false;
+        if (key === "open")
+            Dock.launch(id);
+        else if (key === "pin")
+            Dock.togglePin(id);
+        else
+            root.windowsOf(id).forEach(t => t.close());
+    }
+
+    // The open windows of one app, to pick one. Resting on an icon with several
+    // windows shows them, and so does holding it.
+    property string listId: ""
+    property bool listOpen: false
+    property bool listHovered: false
+    property bool listHeld: false
+    property point listAt: Qt.point(0, 0)
+    property string restId: ""
+    property point restAt: Qt.point(0, 0)
+    readonly property var listWindows: root.listId !== "" ? root.windowsOf(root.listId) : []
+    onListWindowsChanged: if (root.listWindows.length === 0) root.listOpen = false
+    onListHoveredChanged: {
+        if (root.listHovered) {
+            root.listHeld = false;
+            leave.stop();
+        } else if (root.restId === "") {
+            leave.restart();
+        }
+    }
+    function rest(id, at) {
+        root.restId = id;
+        root.restAt = at;
+        if (root.listOpen && root.listId === id)
+            leave.stop();
+        else if (root.listOpen)
+            root.showList();
+        else
+            linger.restart();
+    }
+    function unrest(id) {
+        if (root.restId !== id)
+            return;
+        root.restId = "";
+        linger.stop();
+        if (root.listOpen && !root.listHovered)
+            leave.restart();
+    }
+    function showList() {
+        if (!Dock.cfg("windowPreviews", true) || root.menuOpen || root.windowsOf(root.restId).length < 2) {
+            root.listOpen = false;
+            return;
+        }
+        leave.stop();
+        root.listHeld = false;
+        root.listId = root.restId;
+        root.listAt = root.restAt;
+        root.listOpen = true;
+    }
+    function pickWindow(window) {
+        root.listOpen = false;
+        window.minimized = false;
+        window.activate();
+    }
+    Timer {
+        id: linger
+        interval: 350
+        onTriggered: root.showList()
+    }
+    // time to cross the gap; a finger that held the icon gets longer to choose
+    Timer {
+        id: leave
+        interval: root.listHeld ? 4000 : 300
+        onTriggered: root.listOpen = false
+    }
 
     // What the dock draws. Only a real change replaces it, and never during a drag,
     // so the icons keep their state while windows come and go.
@@ -71,6 +169,10 @@ Item {
         const from = root.dragFrom;
         const last = from < root.pins.length ? root.pins.length - 1 : from;
         root.dragOffset = Math.max(-from * root.step, Math.min((last - from) * root.step, delta));
+        if (Math.abs(root.dragOffset) > 8) {
+            linger.stop();
+            root.listOpen = false;
+        }
         const slot = from + Math.round(root.dragOffset / root.step);
         root.dragTo = slot <= root.pins.length ? slot : from;
     }
@@ -141,14 +243,14 @@ Item {
         return { x: left / n, y: top / n, width: w / n, height: h / n, square: square };
     }
 
+    function windowsOf(id) {
+        return Array.from(ToplevelManager.toplevels?.values ?? []).filter(t => t && Dock.classOf(t) === id);
+    }
+
     // click: focused single window -> minimize; minimized -> restore; else the
     // shared Dock behaviour (launch, focus, cycle)
     function clickApp(id) {
-        const all = ToplevelManager.toplevels ? ToplevelManager.toplevels.values : [];
-        const mine = [];
-        for (let i = 0; i < all.length; ++i)
-            if (all[i] && Dock.sameApp(all[i].appId, id))
-                mine.push(all[i]);
+        const mine = root.windowsOf(id);
         if (mine.length > 0) {
             const active = mine.find(t => t.activated);
             if (active && mine.length === 1) {
@@ -263,7 +365,6 @@ Item {
                             required property string modelData
                             required property int index
                             readonly property int count: Dock.countFor(app.modelData)
-                            readonly property bool pinned: root.pins.includes(app.modelData)
                             readonly property bool focusedApp: Dock.activeClass === app.modelData
 
                             readonly property bool lifted: root.dragFrom === app.index
@@ -374,7 +475,7 @@ Item {
 
                             // name tag on hover
                             Style.StyleRect {
-                                visible: root.labels && app.pointed && root.horizontal
+                                visible: root.labels && app.pointed && root.horizontal && !root.listOpen && !root.menuOpen
                                 readonly property string label: Dock.entryFor(app.modelData)?.name || app.modelData
                                 width: tag.implicitWidth + 16
                                 height: tag.implicitHeight + 8
@@ -394,7 +495,13 @@ Item {
                                 }
                             }
 
-                            HoverHandler { id: tapHover }
+                            function center() { return app.mapToGlobal(app.width / 2, app.height / 2); }
+                            Component.onDestruction: root.unrest(app.modelData)
+
+                            HoverHandler {
+                                id: tapHover
+                                onHoveredChanged: tapHover.hovered ? root.rest(app.modelData, app.center()) : root.unrest(app.modelData)
+                            }
 
                             MouseArea {
                                 id: press
@@ -424,8 +531,14 @@ Item {
                                     press.grabbed = press.along(mouse);
                                 }
                                 onPressAndHold: mouse => {
-                                    if (mouse.button === Qt.LeftButton)
-                                        press.lift();
+                                    if (mouse.button !== Qt.LeftButton)
+                                        return;
+                                    press.lift();
+                                    root.rest(app.modelData, app.center());
+                                    root.showList();
+                                    root.listHeld = root.listOpen;
+                                    if (!tapHover.hovered)
+                                        root.unrest(app.modelData);
                                 }
                                 // a hand rarely holds still, so pulling lifts the icon too
                                 onPositionChanged: mouse => {
@@ -441,9 +554,7 @@ Item {
                                     if (press.dragged)
                                         return;
                                     if (mouse.button === Qt.RightButton) {
-                                        const at = app.mapToGlobal(app.width / 2, app.height / 2);
-                                        Dock.openMenu(app.modelData, app.pinned, app.count, at.x, at.y,
-                                            root.screenName, root.edge, root.depth + root.edgeGap);
+                                        root.openMenu(app.modelData, app.center());
                                     } else if (mouse.button === Qt.MiddleButton) {
                                         const entry = DesktopEntries.heuristicLookup(app.modelData);
                                         if (entry)
@@ -467,6 +578,203 @@ Item {
                 width: root.horizontal ? plate.width : thickness
                 height: root.horizontal ? thickness : plate.height
                 HoverHandler { id: peekHover }
+            }
+        }
+    }
+
+    // The menu needs the whole screen, to sit above the dock and to close on a
+    // click anywhere else.
+    LazyLoader {
+        id: menuLoader
+        active: root.menuId !== ""
+
+        PanelWindow {
+            id: menuWindow
+
+            screen: root.screen
+            color: "transparent"
+            WlrLayershell.namespace: "pill-dock-menu"
+            WlrLayershell.layer: WlrLayer.Overlay
+            WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+            exclusionMode: ExclusionMode.Ignore
+            anchors { left: true; right: true; top: true; bottom: true }
+            // the fading menu lets clicks through
+            mask: Region {
+                width: root.menuOpen ? menuWindow.width : 0
+                height: root.menuOpen ? menuWindow.height : 0
+            }
+
+            MouseArea {
+                id: outside
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+                onPressed: root.menuOpen = false
+            }
+
+            PillCard {
+                id: card
+                readonly property point icon: outside.mapFromGlobal(root.menuAt.x, root.menuAt.y)
+                edge: root.edge
+                off: root.depth + root.edgeGap + 10
+                along: root.horizontal ? card.icon.x : card.icon.y
+                open: root.menuOpen
+                width: Math.max(150, rows.implicitWidth) + card.inset * 2
+                height: rows.implicitHeight + card.inset * 2
+                onGone: root.menuId = ""
+
+                Column {
+                    id: rows
+                    x: card.inset
+                    y: card.inset
+
+                    Repeater {
+                        model: root.menuRows
+
+                        delegate: Style.StyleRect {
+                            id: choice
+                            required property var modelData
+                            implicitWidth: label.implicitWidth + 32
+                            width: card.width - card.inset * 2
+                            height: card.rowHeight
+                            radius: Theme.designRadius(height / 2, Theme.cuts.small)
+                            color: Qt.rgba(Theme.onSurface.r, Theme.onSurface.g, Theme.onSurface.b,
+                                touch.pressed ? 0.16 : touch.containsMouse ? 0.09 : 0)
+
+                            Text {
+                                id: label
+                                anchors.verticalCenter: parent.verticalCenter
+                                x: 16
+                                text: choice.modelData.label
+                                color: Theme.onSurface
+                                font.family: Tokens.ui
+                                font.pixelSize: 13
+                            }
+                            MouseArea {
+                                id: touch
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.menuAct(choice.modelData.key)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    LazyLoader {
+        active: root.listId !== ""
+
+        PanelWindow {
+            id: listWindow
+
+            screen: root.screen
+            color: "transparent"
+            WlrLayershell.namespace: "pill-dock-windows"
+            WlrLayershell.layer: WlrLayer.Overlay
+            WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+            exclusionMode: ExclusionMode.Ignore
+            anchors { left: true; right: true; top: true; bottom: true }
+            // only the list itself takes the pointer
+            mask: Region {
+                x: list.x
+                y: list.y
+                width: root.listOpen ? list.width : 0
+                height: root.listOpen ? list.height : 0
+            }
+
+            Item {
+                id: plane
+                anchors.fill: parent
+            }
+
+            PillCard {
+                id: list
+                readonly property point icon: plane.mapFromGlobal(root.listAt.x, root.listAt.y)
+                edge: root.edge
+                off: root.depth + root.edgeGap + 10
+                along: root.horizontal ? list.icon.x : list.icon.y
+                open: root.listOpen
+                width: 280
+                height: entries.height + list.inset * 2
+                onGone: root.listId = ""
+
+                HoverHandler { onHoveredChanged: root.listHovered = hovered }
+                Component.onDestruction: root.listHovered = false
+
+                ListView {
+                    id: entries
+                    x: list.inset
+                    y: list.inset
+                    width: parent.width - list.inset * 2
+                    height: Math.min(contentHeight, listWindow.height * 0.6)
+                    clip: contentHeight > height
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: root.listWindows
+
+                    delegate: Style.StyleRect {
+                        id: entry
+                        required property var modelData
+                        width: entries.width
+                        height: list.rowHeight
+                        radius: Theme.designRadius(height / 2, Theme.cuts.small)
+                        color: Qt.rgba(Theme.onSurface.r, Theme.onSurface.g, Theme.onSurface.b,
+                            pick.pressed ? 0.16 : over.hovered ? 0.09 : 0)
+
+                        HoverHandler { id: over }
+
+                        // the same dot as under the icon: this one has the focus
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: 9
+                            width: 4; height: 4
+                            radius: Theme.designRadius(2, 0)
+                            visible: entry.modelData?.activated ?? false
+                            color: Theme.onSurface
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: 20
+                            width: parent.width - x - 34
+                            text: entry.modelData?.title || Dock.entryFor(root.listId)?.name || root.listId
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            opacity: entry.modelData?.minimized ? 0.6 : 1
+                            color: Theme.onSurface
+                            font.family: Tokens.ui
+                            font.pixelSize: 13
+                        }
+                        MouseArea {
+                            id: pick
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.pickWindow(entry.modelData)
+                        }
+                        Style.StyleRect {
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: parent.width - width - 6
+                            width: 22; height: 22
+                            visible: over.hovered
+                            radius: Theme.designRadius(height / 2, Theme.cuts.small)
+                            color: Qt.rgba(Theme.onSurface.r, Theme.onSurface.g, Theme.onSurface.b, shut.containsMouse ? 0.16 : 0)
+                            Text {
+                                anchors.centerIn: parent
+                                text: "\u00d7"
+                                color: Theme.onSurface
+                                font.family: Tokens.ui
+                                font.pixelSize: 16
+                            }
+                            MouseArea {
+                                id: shut
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: entry.modelData.close()
+                            }
+                        }
+                    }
+                }
             }
         }
     }
