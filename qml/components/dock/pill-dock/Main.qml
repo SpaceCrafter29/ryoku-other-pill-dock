@@ -529,10 +529,15 @@ Item {
                                 onPressed: mouse => {
                                     press.dragged = false;
                                     press.grabbed = press.along(mouse);
+                                    // on the press: a slow right click would count as a hold
+                                    if (mouse.button === Qt.RightButton)
+                                        root.openMenu(app.modelData, app.center());
                                 }
                                 onPressAndHold: mouse => {
-                                    if (mouse.button !== Qt.LeftButton)
+                                    if (mouse.button !== Qt.LeftButton) {
+                                        mouse.accepted = false;
                                         return;
+                                    }
                                     press.lift();
                                     root.rest(app.modelData, app.center());
                                     root.showList();
@@ -551,11 +556,9 @@ Item {
                                 onReleased: if (app.lifted) root.endDrag(true)
                                 onCanceled: if (app.lifted) root.endDrag(false)
                                 onClicked: mouse => {
-                                    if (press.dragged)
+                                    if (press.dragged || mouse.button === Qt.RightButton)
                                         return;
-                                    if (mouse.button === Qt.RightButton) {
-                                        root.openMenu(app.modelData, app.center());
-                                    } else if (mouse.button === Qt.MiddleButton) {
+                                    if (mouse.button === Qt.MiddleButton) {
                                         const entry = DesktopEntries.heuristicLookup(app.modelData);
                                         if (entry)
                                             AppLaunch.run(entry, null);

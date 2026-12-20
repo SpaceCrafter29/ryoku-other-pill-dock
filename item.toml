@@ -2,7 +2,7 @@
 
 id = "pill-dock"
 name = "Pill Dock"
-version = "0.3.0"
+version = "0.3.1"
 summary = "A floating pill of app icons with equal spacing"
 description = "A dock that keeps to the essentials: your pinned and running apps in one floating pill, evenly spaced, with a quiet dot under whatever is running. Point at an icon and it grows and shows its name. Click the app you are in to minimize it, click again to bring it back. Rest on an app with several windows to pick one by its title. Right-click to pin or unpin, drag to change the order. Icons are evened out in size, and square ones get rounded corners. It works on all four screen edges."
 license = "MIT"
